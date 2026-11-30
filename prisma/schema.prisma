@@ -1,0 +1,190 @@
+// Data model for the DA team management app.
+// SQLite locally; switch `provider` to "postgresql" (and the adapter in src/lib/db.ts) for production.
+//
+// Enum-like fields are stored as strings so the schema stays portable between SQLite and Postgres.
+// Allowed values live in src/lib/constants.ts.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  /// ADMIN | MEMBER
+  role         String   @default("MEMBER")
+  /// Pipeline stage: CANDIDATE | PREPARING | ASSESSMENT_TAKEN | PASSED | NOT_PASSED | ACTIVE | INACTIVE
+  status       String   @default("CANDIDATE")
+  country      String?
+  /// Free-form contact handle (phone, Telegram, etc.)
+  contact      String?
+  notes        String?
+  /// When false the user cannot sign in.
+  canLogin     Boolean  @default(true)
+  joinedAt     DateTime @default(now())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions            Session[]
+  laptops             Laptop[]
+  transactions        Transaction[]  @relation("TransactionMember")
+  createdTransactions Transaction[]  @relation("TransactionCreator")
+  statusChanges       StatusChange[] @relation("StatusChangeMember")
+  madeStatusChanges   StatusChange[] @relation("StatusChangeActor")
+  assessments         Assessment[]
+  resources           Resource[]
+  auditLogs           AuditLog[]
+}
+
+model Session {
+  /// SHA-256 hash of the session token; the raw token only lives in the user's cookie.
+  id        String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model StatusChange {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation("StatusChangeMember", fields: [userId], references: [id], onDelete: Cascade)
+  fromStatus  String?
+  toStatus    String
+  note        String?
+  changedById String?
+  changedBy   User?    @relation("StatusChangeActor", fields: [changedById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model Laptop {
+  id               String    @id @default(cuid())
+  name             String
+  provider         String
+  /// Monthly rental cost in USD cents.
+  monthlyCostCents Int
+  /// Day of month the rental is due (1-31), optional.
+  billingDay       Int?
+  startDate        DateTime
+  endDate          DateTime?
+  /// ACTIVE | ENDED
+  status           String    @default("ACTIVE")
+  notes            String?
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  transactions Transaction[]
+
+  @@index([userId])
+}
+
+model Transaction {
+  id          String   @id @default(cuid())
+  /// INCOME | EXPENSE
+  type        String
+  /// See TRANSACTION_CATEGORIES in src/lib/constants.ts
+  category    String
+  /// Amount in USD cents, always positive; `type` gives the direction.
+  amountCents Int
+  /// Calendar date of the transaction, stored as UTC midnight.
+  occurredAt  DateTime
+  description String?
+  userId      String
+  user        User     @relation("TransactionMember", fields: [userId], references: [id], onDelete: Cascade)
+  laptopId    String?
+  laptop      Laptop?  @relation(fields: [laptopId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?    @relation("TransactionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  attachments Attachment[]
+
+  @@index([userId, occurredAt])
+  @@index([occurredAt])
+}
+
+/// A receipt or proof file attached to a transaction. The file itself lives on disk (see src/lib/storage.ts).
+model Attachment {
+  id            String      @id @default(cuid())
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  fileName      String
+  mimeType      String
+  sizeBytes     Int
+  /// File name inside the uploads directory (random, never user-controlled).
+  storageKey    String      @unique
+  uploadedById  String?
+  createdAt     DateTime    @default(now())
+
+  @@index([transactionId])
+}
+
+/// One assessment attempt by one member. Private to that member and admins.
+model Assessment {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// STARTER | CODING | QUALIFICATION | OTHER
+  type        String
+  title       String
+  takenAt     DateTime
+  /// PENDING | PASSED | NOT_PASSED
+  result      String    @default("PENDING")
+  resultAt    DateTime?
+  notes       String?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId, takenAt])
+}
+
+/// Team guide, prompt template, checklist or link. Readable by everyone, edited by admins.
+model Resource {
+  id        String   @id @default(cuid())
+  /// GUIDE | PROMPT | CHECKLIST | LINK
+  kind      String
+  title     String
+  summary   String?
+  /// Markdown
+  body      String
+  url       String?
+  pinned    Boolean  @default(false)
+  authorId  String?
+  author    User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([pinned, updatedAt])
+}
+
+/// Who changed what, for the admin Activity page.
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  /// e.g. "member.created", "transaction.deleted"
+  action     String
+  /// MEMBER | LAPTOP | TRANSACTION | ASSESSMENT | RESOURCE | ACCOUNT | SYSTEM
+  entityType String
+  entityId   String?
+  summary    String
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([entityType, createdAt])
+}
